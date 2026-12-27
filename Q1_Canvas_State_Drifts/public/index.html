@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Q1 Dynamic HTML5 Canvas Ledger Terminal</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b1120;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    h1 { font-size: 16px; margin-bottom: 10px; color: #94a3b8; letter-spacing: 0.04em; }
+    canvas {
+      border: 1px solid #334155;
+      border-radius: 6px;
+      background: #0f172a;
+      display: block;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body>
+  <h1>LIVE LEDGER TERMINAL &mdash; CANVAS-ONLY RENDERING SURFACE</h1>
+  <!-- Intentionally NO interactive HTML button/DOM overlays: all elements live inside raw Canvas pixels -->
+  <canvas id="ledger-canvas" width="900" height="520"></canvas>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('ledger-canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const params = new URLSearchParams(window.location.search);
+      // Toggle ?boundary=disabled to test whether the automation catches silent corruption
+      const boundaryEnabled = params.get('boundary') !== 'disabled';
+
+      const state = {
+        status: 'LOADING',
+        seq: 0,
+        tile: { x: 110, y: 120, w: 120, h: 54, label: 'SYNCING...' },
+        balanceCents: 250000,
+        hoverActive: false,
+        dragging: false,
+        dragStartX: 0,
+        dragDeltaX: 0,
+        maxDragDeltaX: 0,
+        dragCompleted: false,
+        clickCount: 0,
+        exceptionBoundary: null,
+        lastTransitionMs: null,
+        pointerHistory: [],
+        errorLog: [],
+        frameCounter: 0,
+        wsConnected: false,
+      };
+
+      // Expose structured telemetry for assertions (not element locators)
+      window.__LEDGER_TELEMETRY__ = state;
+
+      function validateBalanceMinorUnits(rawValue) {
+        const str = String(rawValue);
+        // Reject scientific notation (e.g., "1e+7"), fractional decimals, NaN, Infinity, non-numeric
+        if (/[eE]/.test(str)) {
+          throw new RangeError(`CORRUPTED_BALANCE_SCIENTIFIC_NOTATION: "${str}"`);
+        }
+        if (typeof rawValue === 'string' && !/^-?\d+$/.test(str)) {
+          throw new TypeError(`CORRUPTED_BALANCE_FORMAT: "${str}"`);
+        }
+        if (typeof rawValue !== 'number' && typeof rawValue !== 'string') {
+          throw new TypeError(`CORRUPTED_BALANCE_TYPE: ${typeof rawValue}`);
+        }
+        const num = Number(rawValue);
+        if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+          throw new RangeError(`CORRUPTED_BALANCE_BOUNDARY: "${str}"`);
+        }
+        return num;
+      }
+
+      function pointInTile(px, py) {
+        const t = state.tile;
+        return px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h;
+      }
+
+      function getCanvasPoint(evt) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: evt.clientX - rect.left,
+          y: evt.clientY - rect.top,
+        };
+      }
+
+      canvas.addEventListener('pointermove', (evt) => {
+        const p = getCanvasPoint(evt);
+        state.hoverActive = pointInTile(p.x, p.y);
+        if (state.dragging) {
+          state.dragDeltaX = p.x - state.dragStartX;
+          if (Math.abs(state.dragDeltaX) > Math.abs(state.maxDragDeltaX)) {
+            state.maxDragDeltaX = state.dragDeltaX;
+          }
+          if (Math.abs(state.dragDeltaX) >= 12) {
+            state.dragCompleted = true;
+          }
+        }
+        state.pointerHistory.push({ ev: 'move', x: Math.round(p.x), y: Math.round(p.y), t: performance.now(), hit: state.hoverActive });
+        if (state.pointerHistory.length > 40) state.pointerHistory.shift();
+      });
+
+      canvas.addEventListener('pointerdown', (evt) => {
+        const p = getCanvasPoint(evt);
+        if (pointInTile(p.x, p.y)) {
+          state.dragging = true;
+          state.dragStartX = p.x;
+          state.dragDeltaX = 0;
+        }
+        state.pointerHistory.push({ ev: 'down', x: Math.round(p.x), y: Math.round(p.y), t: performance.now(), hit: pointInTile(p.x, p.y) });
+      });
+
+      canvas.addEventListener('pointerup', (evt) => {
+        const p = getCanvasPoint(evt);
+        state.dragging = false;
+        state.pointerHistory.push({ ev: 'up', x: Math.round(p.x), y: Math.round(p.y), t: performance.now(), hit: pointInTile(p.x, p.y) });
+      });
+
+      canvas.addEventListener('click', (evt) => {
+        const p = getCanvasPoint(evt);
+        const hit = pointInTile(p.x, p.y);
+        if (hit && state.status === 'ACTIVE' && !state.exceptionBoundary) {
+          state.clickCount += 1;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'INTERACTION_ACK', action: 'CLICK', seq: state.seq }));
+          }
+        }
+        state.pointerHistory.push({ ev: 'click', x: Math.round(p.x), y: Math.round(p.y), t: performance.now(), hit });
+      });
+
+      // --- Canvas Rendering Loop ---
+      function render() {
+        state.frameCounter += 1;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Background telemetry grid
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx < canvas.width; gx += 45) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, canvas.height);
+          ctx.stroke();
+        }
+        for (let gy = 0; gy < canvas.height; gy += 45) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(canvas.width, gy);
+          ctx.stroke();
+        }
+
+        // Top status bar drawn purely on canvas
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(0, 0, canvas.width, 46);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '13px monospace';
+        const balanceDisplay =
+          typeof state.balanceCents === 'number' && Number.isFinite(state.balanceCents)
+            ? `$${(state.balanceCents / 100).toFixed(2)}`
+            : `RAW:${String(state.balanceCents)}`;
+        ctx.fillText(
+          `SEQ:${state.seq}  STATUS:${state.status}  BALANCE:${balanceDisplay}  CLICKS:${state.clickCount}  DRAG:${state.dragDeltaX.toFixed(1)}px`,
+          16,
+          28
+        );
+
+        // Dynamic target tile (LOADING = implicit gray #7d8590, ACTIVE = vibrant emerald #10b981)
+        const t = state.tile;
+        if (state.exceptionBoundary) {
+          ctx.fillStyle = '#dc2626';
+          ctx.fillRect(140, 175, 620, 160);
+          ctx.strokeStyle = '#fca5a5';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(140, 175, 620, 160);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 18px monospace';
+          ctx.fillText('[EXCEPTION_BOUNDARY] STATE CORRUPTION BLOCKED', 175, 225);
+          ctx.font = '14px monospace';
+          ctx.fillText(state.exceptionBoundary.code, 175, 260);
+          ctx.fillText(`Rejected value: ${state.exceptionBoundary.rawValue}`, 175, 290);
+        } else {
+          ctx.fillStyle = state.status === 'LOADING' ? '#7d8590' : '#10b981';
+          ctx.fillRect(t.x, t.y, t.w, t.h);
+
+          if (state.hoverActive) {
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(t.x - 2, t.y - 2, t.w + 4, t.h + 4);
+          }
+
+          ctx.fillStyle = state.status === 'LOADING' ? '#f8fafc' : '#052e16';
+          ctx.font = 'bold 13px monospace';
+          ctx.fillText(t.label, t.x + 18, t.y + 32);
+        }
+
+        requestAnimationFrame(render);
+      }
+
+      requestAnimationFrame(render);
+
+      // --- WebSocket Stream Consumer ---
+      const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+
+      ws.addEventListener('open', () => {
+        state.wsConnected = true;
+      });
+
+      ws.addEventListener('message', (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type !== 'TILE_UPDATE') return;
+
+          if (boundaryEnabled) {
+            const safeBalance = validateBalanceMinorUnits(msg.balanceCents);
+            state.balanceCents = safeBalance;
+          } else {
+            // Deliberately unguarded mode for negative control testing
+            state.balanceCents = msg.balanceCents;
+          }
+
+          const prevStatus = state.status;
+          state.seq = msg.seq;
+          state.status = msg.status;
+          if (msg.tile) {
+            state.tile = msg.tile;
+          }
+          if (prevStatus === 'LOADING' && msg.status === 'ACTIVE') {
+            state.lastTransitionMs = performance.now();
+          }
+        } catch (err) {
+          const record = {
+            code: err.message.split(':')[0],
+            message: err.message,
+            rawPayload: String(event.data).slice(0, 200),
+            rawValue: (() => {
+              try { return String(JSON.parse(event.data).balanceCents); } catch { return 'unparseable'; }
+            })(),
+            ts: performance.now(),
+          };
+          state.exceptionBoundary = record;
+          state.errorLog.push(record);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

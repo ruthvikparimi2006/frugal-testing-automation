@@ -1,0 +1,15 @@
+{
+  "name": "frugal-testing-ai-native-submission",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Section A automation suites (Q1 Canvas WebSocket, Q2 Crypto Replay API, Q3 Closed Shadow DOM & A11y) for Frugal Testing AI-Native Software Engineer Intern assessment",
+  "scripts": {
+    "test:q1": "node Q1_Canvas_State_Drifts/q1_canvas_automation.js",
+    "test:q2": "node Q2_Crypto_Replay_API/q2_crypto_replay.js",
+    "test:q3": "node Q3_Shadow_DOM_A11y/q3_shadow_pierce.js",
+    "test:all": "node Q2_Crypto_Replay_API/q2_crypto_replay.js && node Q1_Canvas_State_Drifts/q1_canvas_automation.js && node Q3_Shadow_DOM_A11y/q3_shadow_pierce.js"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

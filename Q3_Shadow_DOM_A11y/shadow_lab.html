@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Q3 Nested Open &amp; Closed Shadow DOM Lab</title>
+  <style>
+    body {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 32px;
+    }
+    .status { margin-top: 16px; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <h2>Enterprise Gateway &mdash; Nested Open + Closed Shadow DOM</h2>
+  <p id="class-banner">Dynamic obfuscated host class regenerates on every reload.</p>
+  <div id="mount"></div>
+  <div id="live-status" class="status" role="status" aria-live="assertive">Status: Waiting for authorization</div>
+
+  <script>
+    const randomSuffix = Math.random().toString(36).slice(2, 7);
+    const dynamicClass = `obfuscated_v4_${randomSuffix}`;
+    window.__CURRENT_OBFUSCATED_CLASS__ = dynamicClass;
+    document.getElementById('class-banner').textContent = `Active payment-terminal class: ${dynamicClass}`;
+
+    class EnterprisePortal extends HTMLElement {
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: 'open' });
+        const terminal = document.createElement('payment-terminal');
+        terminal.className = dynamicClass;
+        root.appendChild(terminal);
+      }
+    }
+
+    class PaymentTerminal extends HTMLElement {
+      constructor() {
+        super();
+        // Sealed closed shadow boundary: element.shadowRoot === null from outside JS
+        const closedRoot = this.attachShadow({ mode: 'closed' });
+        const sandbox = document.createElement('security-sandbox');
+        sandbox.id = 'iframe-sandbox-wrapper';
+        sandbox.setAttribute('role', 'region');
+        sandbox.setAttribute('aria-label', 'Settlement Authorization Sandbox');
+        closedRoot.appendChild(sandbox);
+      }
+    }
+
+    class SecuritySandbox extends HTMLElement {
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: 'open' });
+        const btn = document.createElement('button');
+        btn.className = 'trigger-finalize';
+        btn.setAttribute('data-qa-state', 'unlocked-token');
+        btn.setAttribute('role', 'button');
+        btn.setAttribute('aria-label', 'Authorize Ledger Funds');
+        btn.textContent = 'Authorize Ledger Funds';
+        btn.style.cssText = 'padding:12px 20px;background:#10b981;color:#052e16;border:none;border-radius:6px;font-weight:700;cursor:pointer;';
+        btn.addEventListener('click', () => {
+          window.__LEDGER_AUTHORIZED__ = true;
+          document.getElementById('live-status').textContent = 'Status: Ledger funds authorized';
+        });
+        root.appendChild(btn);
+      }
+    }
+
+    customElements.define('enterprise-portal', EnterprisePortal);
+    customElements.define('payment-terminal', PaymentTerminal);
+    customElements.define('security-sandbox', SecuritySandbox);
+
+    const portal = document.createElement('enterprise-portal');
+    portal.id = 'root-gateway';
+    document.getElementById('mount').appendChild(portal);
+  </script>
+</body>
+</html>

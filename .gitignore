@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Recorded videos & personal media
+*.mp4
+Screen Recordings/
+
+# Generated PDFs & local submission artifacts
+*.pdf
+screenshots/
+build_pdf.js
+candidate_config.json
+submission_content.md
+submission_report.html
+
+# Helper scripts & standalone written drafts (kept local only)
+Q21_Technical_Article.md
+Q23_Video_CV_Script.md
+VIDEO_RECORDING_GUIDE.md
+
+# OS & environment files
+.DS_Store
+Thumbs.db
+*.log
+.env
